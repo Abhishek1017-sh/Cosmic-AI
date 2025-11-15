@@ -9,6 +9,7 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
   const [selectedImage, setSelectedImage] = useState(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [error, setError] = useState(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
@@ -24,6 +25,7 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
     if (file) {
       const imageUrl = URL.createObjectURL(file);
       setSelectedImage({ url: imageUrl, file: file });
+      setError(null);
     }
   };
 
@@ -34,9 +36,10 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
       });
       streamRef.current = stream;
       setCameraActive(true);
+      setError(null);
     } catch (error) {
       console.error("Error accessing camera:", error);
-      alert("Unable to access camera. Please check permissions.");
+      setError("Unable to access camera. Please check permissions.");
     }
   };
 
@@ -62,61 +65,76 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
           const file = new File([blob], 'captured-image.jpg', { type: 'image/jpeg' });
           setSelectedImage({ url: imageUrl, file: file });
           stopCamera(); // Stop camera after capture
+          setError(null);
         }
       }, 'image/jpeg', 0.8);
     }
   };
 
-  const uploadToBackend = async (imageFile) => {
+  const uploadToBackend = async (file) => {
     const formData = new FormData();
-    formData.append('image', imageFile);
-
+    formData.append('file', file);
+    
     try {
-      setIsUploading(true);
-      onProcessing(true);
-
-      const response = await fetch('http://localhost:5001/detect', {
+      const response = await fetch('http://localhost:5000/detect', {
         method: 'POST',
-        body: formData,
+        body: formData
       });
-
+      
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || `HTTP error! status: ${response.status}`);
+        throw new Error(`Upload failed: ${response.statusText}`);
       }
-
+      
       const data = await response.json();
-      
-      // Fixed: Use the correct image URL construction
-      const processedImageUrl = `http://localhost:5001${data.image_url}`;
-      
-      onImageUpload({
-        original: selectedImage.url,
-        processed: processedImageUrl,
-        description: data.summary?.description || "No description available",
-        detailedAnalysis: data.summary?.detailed_analysis || "No detailed analysis available",
-        detections: data.detections || [],
-        summary: data.summary || { total_objects: 0, unique_classes: 0 },
-        timestamp: new Date().toLocaleString()
-      });
-
+      return data;
     } catch (error) {
       console.error('Error uploading image:', error);
-      alert(`Error processing image: ${error.message}`);
-    } finally {
-      setIsUploading(false);
-      onProcessing(false);
+      throw error;
     }
   };
 
-  const handleFinalUpload = () => {
-    if (selectedImage && selectedImage.file) {
-      uploadToBackend(selectedImage.file);
+  const handleFinalUpload = async () => {
+    if (!selectedImage || !selectedImage.file) {
+      setError("Please select an image first");
+      return;
+    }
+
+    setIsUploading(true);
+    setError(null);
+    onProcessing(true);
+
+    try {
+      const result = await uploadToBackend(selectedImage.file);
+      
+      // Create image data object for parent component
+      const imageData = {
+        original: selectedImage.url,
+        // Use annotated image from backend if available
+        processed: result.annotated_image || selectedImage.url,
+        description: `Detected ${result.count} objects in the image (Method: ${result.detection_method})`,
+        detailedAnalysis: `Detection Method: ${result.detection_method}\nTotal Objects: ${result.count}\n\nDetailed Results:\n${JSON.stringify(result.objects, null, 2)}`,
+        detections: result.objects || [],
+        summary: {
+          total_objects: result.count || 0,
+          unique_classes: result.objects ? [...new Set(result.objects.map(obj => obj.class))].length : 0
+        },
+        timestamp: new Date().toLocaleString()
+      };
+
+      onImageUpload(imageData);
+      
+      // Close dialog and reset
       setIsDialogOpen(false);
       setSelectedImage(null);
       if (cameraActive) {
         stopCamera();
       }
+    } catch (err) {
+      setError(`Upload failed: ${err.message}`);
+      console.error('Upload error:', err);
+    } finally {
+      setIsUploading(false);
+      onProcessing(false);
     }
   };
 
@@ -126,6 +144,7 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
       stopCamera();
       setSelectedImage(null);
       setIsUploading(false);
+      setError(null);
     }
   };
 
@@ -160,6 +179,12 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
             Choose how you want to upload your image
           </DialogDescription>
         </DialogHeader>
+        
+        {error && (
+          <div className="p-3 bg-red-900/30 border border-red-500/50 rounded-lg text-red-300 text-sm">
+            {error}
+          </div>
+        )}
         
         <div className="grid gap-4 py-4">
           <div className="space-y-2">
@@ -197,7 +222,7 @@ const ImageUploadDialog = ({ onImageUpload, onProcessing }) => {
                 disabled={isUploading}
               >
                 <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 10l4.553-4.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
                 </svg>
                 Start Camera
               </Button>
